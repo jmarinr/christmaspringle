@@ -2,6 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8" />
+<meta name="robots" content="noindex, nofollow">
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
 <title>Christmas Pringle - Admin Panel Pro</title>
 <link rel="icon" type="image/png" href="christmas-pringle-logo.png">
@@ -150,14 +151,23 @@
     </div>
   </div>
 
-  <div class="login-row">
-    <label>Token (PAT)</label>
-    <div class="field">
-      <input id="loginPAT" type="text" placeholder="ghp_..." autocomplete="off">
+  <div id="loginSetup" style="display:none">
+    <p class="login-sub">Primera configuración: crea el acceso. El token se guarda cifrado con tu contraseña.</p>
+    <div class="login-row">
+      <label>Repetir contraseña (mínimo 12 caracteres)</label>
+      <div class="field">
+        <input id="loginPass2" type="password" placeholder="Repite la contraseña" autocomplete="new-password">
+      </div>
+    </div>
+    <div class="login-row">
+      <label>Token (PAT) de GitHub, solo esta vez</label>
+      <div class="field">
+        <input id="loginPAT" type="password" placeholder="github_pat_..." autocomplete="off">
+      </div>
     </div>
   </div>
 
-  <div id="loginError" class="login-error">Credenciales inválidas o PAT vacío.</div>
+  <div id="loginError" class="login-error">Credenciales inválidas.</div>
 
   <div class="login-actions">
     <button id="loginBtn" class="btn-primary"><i class="fa-solid fa-right-to-bracket"></i> Ingresar</button>
@@ -172,7 +182,6 @@
     <span class="badge"><i class="fas fa-bolt"></i> Gestión de Tarjetas</span>
     <div class="topbar">
       <span id="patChip" class="chip"><i class="fa-solid fa-key"></i> PAT: <span id="patStatus" class="warn">faltante</span></span>
-      <button id="copyPatBtn" class="btn-ghost"><i class="fa-regular fa-copy"></i> Copiar</button>
       <button id="logoutBtn" class="btn-ghost"><i class="fa-solid fa-arrow-right-from-bracket"></i> Cerrar sesión</button>
     </div>
     <p class="sub">Carga hasta 10 tarjetas navideñas con título, descripción y precio</p>
@@ -262,29 +271,55 @@ togglePassBtn.addEventListener('click',()=>{
     ? '<i class="fa-regular fa-eye"></i>' : '<i class="fa-regular fa-eye-slash"></i>';
 });
 
-function isLogged(){
-  return localStorage.getItem('cp_logged') === '1';
+/* ---- Cifrado del token (AES-GCM, clave PBKDF2) ---- */
+const ENC_FILE = 'admin.enc.json';
+const KDF_ITER = 600000;
+const b64 = u8 => btoa(String.fromCharCode(...u8));
+const unb64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+async function deriveKey(user, pass, salt, iter){
+  const enc = new TextEncoder();
+  const base = await crypto.subtle.importKey('raw', enc.encode(user.toLowerCase()+':'+pass), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2', salt, iterations:iter, hash:'SHA-256'}, base,
+    {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
 }
-function getPAT(){
-  return localStorage.getItem('cp_pat') || '';
+async function encryptPAT(user, pass, pat){
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveKey(user, pass, salt, KDF_ITER);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv}, key, new TextEncoder().encode(pat)));
+  return { v:1, kdf:'PBKDF2-SHA256', iter:KDF_ITER, salt:b64(salt), iv:b64(iv), ct:b64(ct) };
 }
+async function decryptPAT(user, pass, blob){
+  const key = await deriveKey(user, pass, unb64(blob.salt), blob.iter);
+  const pt = await crypto.subtle.decrypt({name:'AES-GCM', iv:unb64(blob.iv)}, key, unb64(blob.ct));
+  return new TextDecoder().decode(pt);
+}
+async function fetchEncBlob(){
+  try{
+    const url = `https://raw.githubusercontent.com/${GITHUB.username}/${GITHUB.repo}/${GITHUB.branch}/${ENC_FILE}?t=${Date.now()}`;
+    const res = await fetch(url,{cache:'no-store'});
+    if(res.status === 404) return null;
+    if(!res.ok) throw new Error('http '+res.status);
+    return await res.json();
+  }catch(e){ throw e; }
+}
+
+try{ localStorage.removeItem('cp_pat'); localStorage.removeItem('cp_logged'); }catch(e){}
+/* ---- Sesión: el token vive solo en memoria y en sessionStorage (se borra al cerrar la pestaña) ---- */
+let sessionPAT = sessionStorage.getItem('cp_pat_s') || '';
+function isLogged(){ return !!sessionPAT; }
+function getPAT(){ return sessionPAT; }
 function setPAT(token){
-  localStorage.setItem('cp_pat', token||'');
+  sessionPAT = token || '';
+  if (sessionPAT) sessionStorage.setItem('cp_pat_s', sessionPAT); else sessionStorage.removeItem('cp_pat_s');
   updatePatChip();
 }
 function updatePatChip(){
-  const pat = getPAT();
   const status = $("#patStatus");
-  const chip = $("#patChip");
-  if (pat && pat.startsWith('gh')){
-    status.textContent = 'ok';
-    status.classList.remove('warn'); status.classList.add('ok');
-    chip.title = pat;
-  }else{
-    status.textContent = 'faltante';
-    status.classList.add('warn'); status.classList.remove('ok');
-    chip.title = '';
-  }
+  const ok = !!getPAT();
+  status.textContent = ok ? 'ok' : 'faltante';
+  status.classList.toggle('ok', ok);
+  status.classList.toggle('warn', !ok);
 }
 function showApp(){
   loginView.style.display = 'none';
@@ -299,43 +334,83 @@ function showLogin(){
   loginView.style.display = 'block';
 }
 
-$("#loginBtn").addEventListener('click', ()=>{
+let encBlob = null;      // null = aún no configurado
+let failCount = 0;
+let lockedUntil = 0;
+const loginSetup = $("#loginSetup");
+const loginPass2 = $("#loginPass2");
+function loginMsg(t){ loginError.textContent = t; loginError.style.display = 'block'; }
+
+async function validatePAT(pat){
+  const res = await fetch(`https://api.github.com/repos/${GITHUB.username}/${GITHUB.repo}`,
+    { headers:{ 'Authorization':`token ${pat}`, 'Accept':'application/vnd.github.v3+json' } });
+  if(!res.ok) return false;
+  const j = await res.json();
+  return !!(j.permissions && j.permissions.push);
+}
+
+$("#loginBtn").addEventListener('click', async ()=>{
+  const btn = $("#loginBtn");
   const u = (loginUser.value||'').trim();
-  const p = (loginPass.value||'').trim();
-  const t = (loginPAT.value||'').trim();
-  if (u==='patripringle' && p==='SoyPatri1978' && t){
-    localStorage.setItem('cp_logged','1');
-    setPAT(t);
-    loginError.style.display='none';
-    showApp();
-    toast('¡Bienvenido!', 'success');
-  } else {
-    loginError.style.display='block';
+  const p = loginPass.value||'';
+  if (Date.now() < lockedUntil){
+    return loginMsg(`Espera ${Math.ceil((lockedUntil-Date.now())/1000)} s antes de reintentar.`);
   }
+  if (!u || !p) return loginMsg('Escribe usuario y contraseña.');
+  btn.disabled = true;
+  try{
+    if (!encBlob){
+      /* Configuración inicial */
+      const t = (loginPAT.value||'').trim();
+      if (p.length < 12) return loginMsg('La contraseña debe tener al menos 12 caracteres.');
+      if (p !== loginPass2.value) return loginMsg('Las contraseñas no coinciden.');
+      if (!t) return loginMsg('Pega el token de GitHub.');
+      if (!(await validatePAT(t))) return loginMsg('Token inválido o sin permiso de escritura en el repo.');
+      const blob = await encryptPAT(u, p, t);
+      const body = { message:'Configura acceso cifrado del panel', branch:GITHUB.branch,
+        content: btoa(unescape(encodeURIComponent(JSON.stringify(blob,null,2)+'\n'))) };
+      const res = await fetch(`https://api.github.com/repos/${GITHUB.username}/${GITHUB.repo}/contents/${ENC_FILE}`,
+        { method:'PUT', headers:{ 'Authorization':`token ${t}`, 'Accept':'application/vnd.github.v3+json', 'Content-Type':'application/json' }, body:JSON.stringify(body) });
+      if (!res.ok) return loginMsg('No se pudo guardar la configuración en GitHub.');
+      encBlob = blob;
+      loginPAT.value=''; loginPass2.value='';
+      setPAT(t);
+      loginError.style.display='none';
+      showApp(); toast('Acceso configurado.', 'success');
+      return;
+    }
+    /* Ingreso normal: si la contraseña es incorrecta el descifrado falla */
+    try{
+      const pat = await decryptPAT(u, p, encBlob);
+      if (!(await validatePAT(pat))) return loginMsg('El token guardado ya no es válido. Borra admin.enc.json del repo y vuelve a configurar.');
+      failCount = 0;
+      setPAT(pat);
+      loginPass.value='';
+      loginError.style.display='none';
+      showApp(); toast('¡Bienvenido!', 'success');
+    }catch(e){
+      failCount++;
+      lockedUntil = Date.now() + Math.min(60000, 2000 * 2**(failCount-1));
+      loginMsg('Usuario o contraseña incorrectos.');
+    }
+  } finally { btn.disabled = false; }
 });
 
-/* Sesión persistente */
+/* Estado inicial */
 window.addEventListener('load', async ()=>{
-  if(isLogged()){
-    const storedPAT = getPAT();
-    if(!storedPAT) showLogin(); else showApp();
-  }else{
-    showLogin();
-  }
+  if (isLogged()) showApp(); else showLogin();
+  try{
+    encBlob = await fetchEncBlob();
+    loginSetup.style.display = encBlob ? 'none' : 'block';
+    if (!encBlob) $("#loginBtn").innerHTML = '<i class="fa-solid fa-lock"></i> Crear acceso';
+  }catch(e){ if(!isLogged()) loginMsg('No se pudo leer la configuración de acceso. Reintenta.'); }
   await fetchCardsJson(); // primer fetch
 });
 
-/* Copy / Logout */
-$("#copyPatBtn").addEventListener('click', async ()=>{
-  const pat = getPAT();
-  if(!pat) return toast('No hay PAT guardado.','error');
-  try{ await navigator.clipboard.writeText(pat); toast('PAT copiado.','success'); }
-  catch{ toast('No se pudo copiar.','error'); }
-});
+/* Logout */
 $("#logoutBtn").addEventListener('click', ()=>{
   showModal('Cerrar sesión','¿Seguro que deseas salir?', ()=>{
-    localStorage.removeItem('cp_logged');
-    localStorage.removeItem('cp_pat');
+    setPAT('');
     stopRealtimeSync();
     showLogin();
   });

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" role="img" aria-label="Sello: Hecho en Costa Rica, pintado a mano">
+  <defs>
+    <path id="arcTop" d="M 48,120 A 72,72 0 1 1 192,120 A 72,72 0 1 1 48,120"/>
+    <path id="arcBottom" d="M 24,120 A 96,96 0 1 0 216,120 A 96,96 0 1 0 24,120"/>
+  </defs>
+  <circle cx="120" cy="120" r="118" fill="#D63C2C"/>
+  <circle cx="120" cy="120" r="110" fill="#FBF6EE"/>
+  <circle cx="120" cy="120" r="104" fill="none" stroke="#D63C2C" stroke-width="1.5" stroke-dasharray="2 5" stroke-linecap="round"/>
+  <circle cx="120" cy="120" r="62" fill="#12794A"/>
+  <text font-family="Georgia, 'Times New Roman', serif" font-weight="700" font-size="16" letter-spacing="1.4" fill="#A82F25" text-anchor="middle">
+    <textPath href="#arcTop" startOffset="25%">HECHO EN COSTA RICA</textPath>
+  </text>
+  <text font-family="Georgia, 'Times New Roman', serif" font-weight="700" font-size="14" letter-spacing="2" fill="#12794A" text-anchor="middle">
+    <textPath href="#arcBottom" startOffset="25%">PINTADO A MANO</textPath>
+  </text>
+  <g transform="translate(120 120) scale(2.3) translate(-12 -12)" fill="none" stroke="#FBF6EE" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18 3l3 3-9 9-3-3 9-9z"/>
+    <path d="M9 12c-2.5 0-4 1.5-4 4 0 1.5-.8 2.5-2 3 3 1.5 8 .5 8-3"/>
+  </g>
+  <circle cx="24" cy="120" r="3.2" fill="#D63C2C"/>
+  <circle cx="216" cy="120" r="3.2" fill="#D63C2C"/>
+</svg>
